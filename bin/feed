@@ -1,0 +1,66 @@
+#!/usr/bin/env bash
+# feed — Auto-assign tasks to idle pistons
+# Usage: feed <tasks-file> <worktrees-dir>
+#   tasks-file: one task per line (or markdown with ## headers as task separators)
+#   Watches for idle agents (PROMPT.md contains "DONE") and assigns next task
+set -euo pipefail
+
+TASKS_FILE="${1:?Usage: feed <tasks-file> <worktrees-dir>}"
+WORKTREES_DIR="${2:?Usage: feed <tasks-file> <worktrees-dir>}"
+
+if [[ ! -f "$TASKS_FILE" ]]; then
+  echo "ERROR: Tasks file not found: $TASKS_FILE" >&2
+  exit 1
+fi
+
+# Parse tasks — each non-empty, non-comment line is a task
+mapfile -t TASKS < <(grep -v '^#' "$TASKS_FILE" | grep -v '^\s*$')
+TOTAL=${#TASKS[@]}
+NEXT=0
+
+echo "Feed started: $TOTAL tasks from $TASKS_FILE"
+echo "Watching worktrees in: $WORKTREES_DIR"
+
+while [[ $NEXT -lt $TOTAL ]]; do
+  for WTDIR in "$WORKTREES_DIR"/*/; do
+    [[ ! -d "$WTDIR" ]] && continue
+
+    PROMPT_FILE="$WTDIR/PROMPT.md"
+    DONE_MARKER="$WTDIR/.done"
+
+    # Check if agent signaled done (created .done file or has no uncommitted changes + DONE in prompt)
+    if [[ -f "$DONE_MARKER" ]] || (cd "$WTDIR" && git diff --quiet 2>/dev/null && grep -q "DONE" "$PROMPT_FILE" 2>/dev/null); then
+      if [[ $NEXT -ge $TOTAL ]]; then
+        echo "All tasks assigned."
+        break 2
+      fi
+
+      TASK="${TASKS[$NEXT]}"
+      AGENT="$(basename "$WTDIR")"
+
+      echo "$(date '+%H:%M:%S') Assigning task $((NEXT + 1))/$TOTAL to $AGENT: $TASK"
+
+      # Write new prompt
+      cat > "$PROMPT_FILE" <<PROMPT
+# Task
+
+$TASK
+
+# Rules
+- Make small, atomic commits
+- Write or update tests for your changes
+- When done, create a file called .done in this directory
+- Do NOT modify files outside your worktree
+PROMPT
+
+      # Remove done marker
+      rm -f "$DONE_MARKER"
+
+      NEXT=$((NEXT + 1))
+    fi
+  done
+
+  sleep 10
+done
+
+echo "Feed complete. All $TOTAL tasks assigned."

@@ -1,0 +1,79 @@
+#!/usr/bin/env bash
+# deploy-watch — Poll Vercel deployment status, create issues on failure
+# Usage: deploy-watch [project-name] [--once]
+set -euo pipefail
+
+PROJECT="${1:-}"
+ONCE="${2:-}"
+POLL_INTERVAL=60
+
+# Auto-detect project from vercel.json if not specified
+if [[ -z "$PROJECT" ]]; then
+  REPO_ROOT="$(git rev-parse --show-toplevel)"
+  if [[ -f "$REPO_ROOT/vercel.json" ]]; then
+    PROJECT=$(jq -r '.name // empty' "$REPO_ROOT/vercel.json" 2>/dev/null || true)
+  fi
+  if [[ -z "$PROJECT" ]]; then
+    echo "ERROR: No project specified and no vercel.json found" >&2
+    echo "Usage: deploy-watch [project-name] [--once]" >&2
+    exit 1
+  fi
+fi
+
+echo "=== DEPLOY-WATCH: Monitoring $PROJECT ==="
+
+check_deploy() {
+  local DEPLOY
+  DEPLOY=$(vercel list "$PROJECT" --json 2>/dev/null | jq -r '.[0]' 2>/dev/null) || {
+    echo "WARN: Failed to query Vercel" >&2
+    return 1
+  }
+
+  local STATE URL
+  STATE=$(echo "$DEPLOY" | jq -r '.state // .readyState // "UNKNOWN"')
+  URL=$(echo "$DEPLOY" | jq -r '.url // "unknown"')
+
+  echo "$(date '+%H:%M:%S') $PROJECT: $STATE ($URL)"
+
+  case "$STATE" in
+    READY)
+      echo "DEPLOY OK: https://$URL"
+      return 0
+      ;;
+    ERROR)
+      echo "DEPLOY FAILED — extracting logs..."
+      local LOGS
+      LOGS=$(vercel logs "https://$URL" 2>&1 | tail -50)
+      gh issue create \
+        --title "Deploy failure: $PROJECT" \
+        --label "agent-ready" \
+        --body "$(cat <<EOF
+Vercel deployment failed for **$PROJECT**.
+
+**URL:** https://$URL
+
+**Logs (last 50 lines):**
+\`\`\`
+$LOGS
+\`\`\`
+
+Fix the build/deploy error and push to main.
+EOF
+)" && echo "Created issue for deploy failure"
+      return 2
+      ;;
+    *)
+      return 1  # still building
+      ;;
+  esac
+}
+
+if [[ "$ONCE" == "--once" ]]; then
+  check_deploy
+  exit $?
+fi
+
+while :; do
+  check_deploy && break
+  sleep "$POLL_INTERVAL"
+done

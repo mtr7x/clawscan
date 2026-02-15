@@ -1,0 +1,65 @@
+#!/usr/bin/env bash
+# watchdog — Monitor agent panes, restart idle/stuck pistons
+# Usage: watchdog [idle-timeout-seconds] (default: 120)
+set -euo pipefail
+
+TIMEOUT="${1:-120}"
+SESSION="myloop"
+BIN_DIR="$(dirname "$0")"
+
+echo "Watchdog started (idle timeout: ${TIMEOUT}s)"
+
+declare -A LAST_ACTIVE
+
+while :; do
+  PANE_COUNT=$(tmux list-panes -t "$SESSION" 2>/dev/null | wc -l | tr -d ' ')
+
+  if [[ "$PANE_COUNT" -eq 0 ]]; then
+    echo "No active panes in session $SESSION"
+    sleep 30
+    continue
+  fi
+
+  for PANE_ID in $(tmux list-panes -t "$SESSION" -F '#{pane_id}'); do
+    # Capture last 5 lines of pane output
+    OUTPUT="$(tmux capture-pane -t "$PANE_ID" -p -l 5 2>/dev/null || echo "")"
+    NOW=$(date +%s)
+
+    # Check for activity indicators
+    if echo "$OUTPUT" | grep -qE '(Piston firing|writing|reading|editing|creating|Running)'; then
+      LAST_ACTIVE[$PANE_ID]=$NOW
+    fi
+
+    # Check for error indicators
+    HAS_ERROR=false
+    if echo "$OUTPUT" | grep -qiE '(ECONNREFUSED|rate.limit|login required|settings corrupt|Permission denied)'; then
+      HAS_ERROR=true
+    fi
+
+    # Initialize if first seen
+    if [[ -z "${LAST_ACTIVE[$PANE_ID]:-}" ]]; then
+      LAST_ACTIVE[$PANE_ID]=$NOW
+    fi
+
+    IDLE_TIME=$(( NOW - ${LAST_ACTIVE[$PANE_ID]} ))
+
+    if [[ $IDLE_TIME -gt $TIMEOUT ]] || [[ "$HAS_ERROR" == "true" ]]; then
+      PANE_TITLE="$(tmux display-message -t "$PANE_ID" -p '#{pane_current_path}' 2>/dev/null || echo 'unknown')"
+      AGENT="$(basename "$PANE_TITLE")"
+
+      if [[ "$HAS_ERROR" == "true" ]]; then
+        echo "$(date '+%H:%M:%S') ERROR detected in $AGENT — restarting pane"
+      else
+        echo "$(date '+%H:%M:%S') $AGENT idle for ${IDLE_TIME}s — restarting pane"
+      fi
+
+      # Send Ctrl-C then relaunch piston
+      tmux send-keys -t "$PANE_ID" C-c
+      sleep 1
+      tmux send-keys -t "$PANE_ID" "$BIN_DIR/piston PROMPT.md ." Enter
+      LAST_ACTIVE[$PANE_ID]=$NOW
+    fi
+  done
+
+  sleep 15
+done

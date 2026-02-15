@@ -1,0 +1,42 @@
+#!/usr/bin/env bash
+# piston — Ralph Wiggum loop in a git worktree
+# Usage: piston <prompt-file> [worktree-path]
+set -euo pipefail
+
+PROMPT="${1:?Usage: piston <prompt-file> [worktree-path]}"
+WORKDIR="${2:-.}"
+
+if [[ ! -f "$PROMPT" ]]; then
+  echo "ERROR: Prompt file not found: $PROMPT" >&2
+  exit 1
+fi
+
+cd "$WORKDIR"
+echo "Piston started: prompt=$PROMPT workdir=$WORKDIR pid=$$"
+
+# Launch lock — prevent concurrent Claude startups from clobbering settings
+LOCK="/tmp/myloop-claude-launch.lock"
+acquire_lock() {
+  while ! mkdir "$LOCK" 2>/dev/null; do
+    # Stale lock detection (30s)
+    if [[ -f "$LOCK/pid" ]]; then
+      LOCK_PID="$(cat "$LOCK/pid" 2>/dev/null || echo 0)"
+      LOCK_AGE=$(( $(date +%s) - $(stat -f%m "$LOCK/pid" 2>/dev/null || echo 0) ))
+      if [[ $LOCK_AGE -gt 30 ]] || ! kill -0 "$LOCK_PID" 2>/dev/null; then
+        rm -rf "$LOCK"
+        continue
+      fi
+    fi
+    sleep 1
+  done
+  echo $$ > "$LOCK/pid"
+}
+release_lock() { rm -rf "$LOCK"; }
+
+while :; do
+  echo "--- $(date '+%H:%M:%S') --- Piston firing ---"
+  acquire_lock
+  claude --dangerously-skip-permissions -p "$(cat "$PROMPT")" || true
+  release_lock
+  sleep 2
+done

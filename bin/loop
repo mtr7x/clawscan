@@ -1,0 +1,54 @@
+#!/usr/bin/env bash
+# loop — Launch the full agentic loop in a tmux session
+# Usage: loop [tasks-dir]
+set -euo pipefail
+
+TASKS_DIR="${1:-tasks}"
+REPO_ROOT="$(git rev-parse --show-toplevel)"
+BINDIR="$(cd "$(dirname "$0")" && pwd)"
+SESSION="myloop-ctrl"
+
+# Kill existing control session if any
+tmux kill-session -t "$SESSION" 2>/dev/null || true
+
+echo "=== LOOP: Starting full agentic system ==="
+echo "Repo: $REPO_ROOT"
+echo "Tasks: $TASKS_DIR"
+echo ""
+
+# Pane 0: spawn agents (or idle message if no tasks dir)
+if [[ -d "$TASKS_DIR" ]] && ls "$TASKS_DIR"/*.md &>/dev/null; then
+  tmux new-session -d -s "$SESSION" -x 200 -y 50 \
+    "cd $REPO_ROOT && echo '=== SPAWN ===' && $BINDIR/spawn $TASKS_DIR; exec bash"
+else
+  tmux new-session -d -s "$SESSION" -x 200 -y 50 \
+    "cd $REPO_ROOT && echo '=== SPAWN ===' && echo 'No tasks in $TASKS_DIR — add .md files and re-run spawn'; exec bash"
+fi
+
+# Pane 1: gate-all (auto-merge watcher)
+tmux split-window -t "$SESSION" -h \
+  "cd $REPO_ROOT && echo '=== GATE-ALL ===' && $BINDIR/gate-all; exec bash"
+
+# Pane 2: deploy-watch (if vercel project detected)
+if [[ -f "$REPO_ROOT/vercel.json" ]] || command -v vercel &>/dev/null; then
+  tmux split-window -t "$SESSION" -v \
+    "cd $REPO_ROOT && echo '=== DEPLOY-WATCH ===' && $BINDIR/deploy-watch; exec bash"
+else
+  tmux split-window -t "$SESSION" -v \
+    "cd $REPO_ROOT && echo '=== DEPLOY-WATCH ===' && echo 'No Vercel project detected — skipping'; exec bash"
+fi
+
+# Pane 3: watchdog (stuck agent restarter)
+tmux split-window -t "$SESSION" -v \
+  "cd $REPO_ROOT && echo '=== WATCHDOG ===' && $BINDIR/watchdog; exec bash"
+
+tmux select-layout -t "$SESSION" tiled
+
+echo "Full loop running in tmux session: $SESSION"
+echo "Attach with: tmux attach -t $SESSION"
+echo ""
+echo "Panes:"
+echo "  0: spawn (parallel agents)"
+echo "  1: gate-all (auto-merge)"
+echo "  2: deploy-watch (Vercel monitor)"
+echo "  3: watchdog (stuck agent restart)"

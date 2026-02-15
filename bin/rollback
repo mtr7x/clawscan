@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+# rollback — Instant revert of last N commits on main
+# Usage: rollback [N]  (default: 1)
+set -euo pipefail
+
+N="${1:-1}"
+REPO_ROOT="$(git rev-parse --show-toplevel)"
+cd "$REPO_ROOT"
+
+CURRENT_BRANCH="$(git symbolic-ref --short HEAD)"
+if [[ "$CURRENT_BRANCH" != "main" ]]; then
+  echo "ERROR: Must be on main to rollback (currently on $CURRENT_BRANCH)" >&2
+  exit 1
+fi
+
+echo "Rolling back last $N commit(s) on main..."
+
+for i in $(seq 1 "$N"); do
+  COMMIT="$(git rev-parse HEAD)"
+  SHORT="$(git log -1 --oneline)"
+  git revert HEAD --no-edit --quiet
+  echo "Reverted: $SHORT"
+done
+
+echo ""
+echo "Done. $N commit(s) reverted. Main is clean."
+echo "Run 'git log --oneline -$((N * 2))' to verify."

@@ -1,0 +1,24 @@
+#!/usr/bin/env bash
+# bug — Quick bug report → agent-ready GitHub issue
+# Usage: bug "description" [--screenshot]
+set -euo pipefail
+
+DESC="${1:?Usage: bug \"description\" [--screenshot]}"
+SCREENSHOT_FLAG="${2:-}"
+BODY="Bug report: $DESC"
+
+if [[ "$SCREENSHOT_FLAG" == "--screenshot" ]]; then
+  SHOT="/tmp/myloop-bug-$(date +%s).png"
+  screencapture -x "$SHOT"
+  echo "Screenshot: $SHOT"
+  BODY="$BODY
+
+**Screenshot:** $SHOT"
+fi
+
+gh issue create \
+  --title "Bug: $DESC" \
+  --label "agent-ready" \
+  --body "$BODY"
+
+echo "Bug filed."

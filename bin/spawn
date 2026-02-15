@@ -1,0 +1,59 @@
+#!/usr/bin/env bash
+# spawn — Create N worktrees + branches, launch N pistons in tmux panes
+# Usage: spawn <tasks-dir>
+#   tasks-dir contains files like 01.md, 02.md, etc. — one prompt per agent.
+set -euo pipefail
+
+TASKS_DIR="${1:?Usage: spawn <tasks-dir>}"
+REPO_ROOT="$(git rev-parse --show-toplevel)"
+SESSION="myloop"
+MAIN_BRANCH="$(git symbolic-ref --short HEAD)"
+
+# Collect task files
+TASK_FILES=("$TASKS_DIR"/*.md)
+N=${#TASK_FILES[@]}
+
+if [[ $N -eq 0 ]]; then
+  echo "ERROR: No .md files found in $TASKS_DIR" >&2
+  exit 1
+fi
+
+echo "Spawning $N agents from $TASKS_DIR"
+
+# Kill existing session if any
+tmux kill-session -t "$SESSION" 2>/dev/null || true
+tmux new-session -d -s "$SESSION" -x 200 -y 50
+
+for i in $(seq 0 $((N - 1))); do
+  TASK_FILE="${TASK_FILES[$i]}"
+  TASK_NAME="$(basename "$TASK_FILE" .md)"
+  BRANCH="agent/${TASK_NAME}"
+  WORKTREE="$REPO_ROOT/.worktrees/$TASK_NAME"
+
+  # Clean up stale worktree if exists
+  if [[ -d "$WORKTREE" ]]; then
+    git worktree remove "$WORKTREE" --force 2>/dev/null || rm -rf "$WORKTREE"
+  fi
+  git branch -D "$BRANCH" 2>/dev/null || true
+
+  # Create fresh branch + worktree from current main
+  git worktree add -b "$BRANCH" "$WORKTREE" "$MAIN_BRANCH"
+  echo "Created worktree: $WORKTREE on branch $BRANCH"
+
+  # Copy prompt into worktree for agent access
+  cp "$TASK_FILE" "$WORKTREE/PROMPT.md"
+
+  # Launch in tmux pane (staggered to avoid settings clobbering)
+  if [[ $i -gt 0 ]]; then
+    echo "Staggering 5s before next agent..."
+    sleep 5
+    tmux split-window -t "$SESSION" -h
+    tmux select-layout -t "$SESSION" tiled
+  fi
+  tmux send-keys -t "$SESSION" "cd $WORKTREE && $(dirname "$0")/piston PROMPT.md ." Enter
+done
+
+echo ""
+echo "All $N agents running in tmux session: $SESSION"
+echo "Attach with: tmux attach -t $SESSION"
+echo "Kill all with: tmux kill-session -t $SESSION"

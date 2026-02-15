@@ -1,0 +1,42 @@
+#!/usr/bin/env bash
+# decompose — Break a PRD into agent-ready GitHub issues
+# Usage: decompose <prd-file>
+set -euo pipefail
+
+PRD="${1:?Usage: decompose <prd-file>}"
+
+if [[ ! -f "$PRD" ]]; then
+  echo "ERROR: PRD file not found: $PRD" >&2
+  exit 1
+fi
+
+echo "=== DECOMPOSE: $PRD ==="
+
+# Ask Claude to break the PRD into atomic tasks
+TASKS=$(claude -p "$(cat <<EOF
+You are a technical project manager. Read this PRD and break it into small, atomic GitHub issues.
+
+Rules:
+- Each issue should be implementable in <30 min by an AI coding agent
+- Each issue should be independently testable
+- Order them by dependency (foundational first)
+- Output ONLY a JSON array, no markdown fences, no commentary
+- Format: [{"title":"...","body":"...\\n\\nAcceptance criteria:\\n- ..."}]
+
+PRD:
+$(cat "$PRD")
+EOF
+)")
+
+# Parse JSON and create issues
+echo "$TASKS" | jq -c '.[]' | while read -r issue; do
+  TITLE=$(echo "$issue" | jq -r '.title')
+  BODY=$(echo "$issue" | jq -r '.body')
+  echo "Creating issue: $TITLE"
+  gh issue create --title "$TITLE" --body "$BODY" --label "agent-ready" || {
+    echo "WARN: Failed to create issue: $TITLE" >&2
+  }
+done
+
+echo "=== DECOMPOSE: Done ==="
+gh issue list --label "agent-ready" --state open

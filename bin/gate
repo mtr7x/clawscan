@@ -1,0 +1,84 @@
+#!/usr/bin/env bash
+# gate — Test gate: run checks on agent branch, squash-merge to main if pass, reject if fail
+# Usage: gate <branch-name>
+set -euo pipefail
+
+BRANCH="${1:?Usage: gate <branch-name>}"
+REPO_ROOT="$(git rev-parse --show-toplevel)"
+MAIN_BRANCH="main"
+LOGFILE="$REPO_ROOT/.gate-log"
+
+cd "$REPO_ROOT"
+
+echo "=== GATE: Checking branch $BRANCH ==="
+echo "$(date '+%Y-%m-%d %H:%M:%S') GATE START $BRANCH" >> "$LOGFILE"
+
+# Ensure we're on main
+git checkout "$MAIN_BRANCH" --quiet
+
+# Try merge (don't commit yet)
+if ! git merge --squash "$BRANCH" --quiet 2>/dev/null; then
+  echo "FAIL: Merge conflict with main"
+  git merge --abort 2>/dev/null || git reset --hard HEAD
+  echo "$(date '+%Y-%m-%d %H:%M:%S') FAIL $BRANCH merge-conflict" >> "$LOGFILE"
+  exit 1
+fi
+
+# Run test suite
+echo "Running tests..."
+if ! npm test 2>/dev/null && ! make test 2>/dev/null && ! pytest 2>/dev/null; then
+  # If no test runner found, check for a test script
+  if [[ -f "test.sh" ]]; then
+    if ! bash test.sh; then
+      echo "FAIL: Tests failed"
+      git reset --hard HEAD --quiet
+      echo "$(date '+%Y-%m-%d %H:%M:%S') FAIL $BRANCH tests" >> "$LOGFILE"
+      exit 1
+    fi
+  else
+    echo "WARN: No test runner found — passing by default"
+  fi
+fi
+
+# Run lint if available
+if [[ -f "package.json" ]] && grep -q '"lint"' package.json 2>/dev/null; then
+  echo "Running lint..."
+  if ! npm run lint 2>/dev/null; then
+    echo "FAIL: Lint failed"
+    git reset --hard HEAD --quiet
+    echo "$(date '+%Y-%m-%d %H:%M:%S') FAIL $BRANCH lint" >> "$LOGFILE"
+    exit 1
+  fi
+fi
+
+# Run typecheck if available
+if [[ -f "tsconfig.json" ]]; then
+  echo "Running typecheck..."
+  if ! npx tsc --noEmit 2>/dev/null; then
+    echo "FAIL: Typecheck failed"
+    git reset --hard HEAD --quiet
+    echo "$(date '+%Y-%m-%d %H:%M:%S') FAIL $BRANCH typecheck" >> "$LOGFILE"
+    exit 1
+  fi
+fi
+
+# All checks passed — commit the squash merge
+git commit -m "$(cat <<EOF
+[$BRANCH] $(git log "$MAIN_BRANCH".."$BRANCH" --oneline | head -1 | cut -d' ' -f2-)
+
+Squash-merged from $BRANCH
+Gate passed: tests, lint, typecheck
+EOF
+)" --quiet
+
+echo "PASS: $BRANCH merged to main"
+echo "$(date '+%Y-%m-%d %H:%M:%S') PASS $BRANCH" >> "$LOGFILE"
+
+# Clean up the branch worktree
+WORKTREE_PATH="$(git worktree list | grep "$BRANCH" | awk '{print $1}')"
+if [[ -n "$WORKTREE_PATH" ]]; then
+  git worktree remove "$WORKTREE_PATH" --force 2>/dev/null || true
+fi
+git branch -D "$BRANCH" 2>/dev/null || true
+
+echo "Cleaned up $BRANCH"

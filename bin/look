@@ -1,0 +1,66 @@
+#!/usr/bin/env bash
+# look — Screenshot a URL, have Claude analyze it against the PRD
+# Usage: look <url> [prd-file]
+set -euo pipefail
+
+URL="${1:?Usage: look <url> [prd-file]}"
+PRD="${2:-}"
+TIMESTAMP="$(date +%s)"
+SCREENSHOT="/tmp/myloop-look-${TIMESTAMP}.png"
+
+echo "=== LOOK: $URL ==="
+
+# Open URL in default browser and wait for render
+open "$URL"
+sleep 3
+
+# Capture screenshot (macOS built-in, -x = no sound)
+screencapture -x "$SCREENSHOT"
+
+if [[ ! -f "$SCREENSHOT" ]]; then
+  echo "ERROR: Screenshot capture failed" >&2
+  exit 1
+fi
+echo "Screenshot: $SCREENSHOT"
+
+# Build the analysis prompt
+PROMPT="Analyze this screenshot of a deployed web app at $URL."
+if [[ -n "$PRD" && -f "$PRD" ]]; then
+  PROMPT="$PROMPT
+
+Compare it against this PRD section:
+$(cat "$PRD")
+
+What's missing? What doesn't match the PRD? What looks wrong?"
+else
+  PROMPT="$PROMPT
+
+List any visual issues, broken layouts, missing elements, or bugs you see."
+fi
+
+# Send to Claude for analysis
+ANALYSIS=$(claude -p "$PROMPT" --image "$SCREENSHOT")
+echo ""
+echo "$ANALYSIS"
+
+# If Claude found issues, offer to create a GH issue
+if echo "$ANALYSIS" | grep -qi "missing\|broken\|wrong\|bug\|issue\|error\|mismatch"; then
+  echo ""
+  echo "--- Issues detected. Creating GitHub issue... ---"
+  gh issue create \
+    --title "Visual issue: $(echo "$ANALYSIS" | head -1 | cut -c1-60)" \
+    --label "agent-ready" \
+    --body "$(cat <<EOF
+**URL:** $URL
+**Screenshot:** $SCREENSHOT
+
+**Claude's analysis:**
+$ANALYSIS
+
+Fix the visual issues described above.
+EOF
+)" && echo "Issue created."
+else
+  echo ""
+  echo "No issues detected."
+fi

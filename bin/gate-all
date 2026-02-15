@@ -1,0 +1,40 @@
+#!/usr/bin/env bash
+# gate-all — Watch for completed agent branches and auto-gate them
+# Usage: gate-all [poll-interval-seconds]
+#   Runs continuously, checking for .done markers in worktrees
+set -euo pipefail
+
+REPO_ROOT="$(git rev-parse --show-toplevel)"
+WORKTREES_DIR="$REPO_ROOT/.worktrees"
+INTERVAL="${1:-15}"
+GATE="$(dirname "$0")/gate"
+
+echo "Gate-all watcher started (interval: ${INTERVAL}s)"
+echo "Watching: $WORKTREES_DIR"
+
+while :; do
+  for WTDIR in "$WORKTREES_DIR"/*/; do
+    [[ ! -d "$WTDIR" ]] && continue
+
+    DONE_MARKER="$WTDIR/.done"
+    if [[ -f "$DONE_MARKER" ]]; then
+      AGENT="$(basename "$WTDIR")"
+      BRANCH="agent/$AGENT"
+
+      echo ""
+      echo "$(date '+%H:%M:%S') Agent $AGENT signaled done. Running gate..."
+
+      # Push agent commits first
+      (cd "$WTDIR" && git push origin "$BRANCH" --quiet 2>/dev/null || true)
+
+      # Run gate from repo root
+      if "$GATE" "$BRANCH"; then
+        echo "$(date '+%H:%M:%S') $AGENT: LANDED on main"
+      else
+        echo "$(date '+%H:%M:%S') $AGENT: REJECTED — check .gate-log"
+      fi
+    fi
+  done
+
+  sleep "$INTERVAL"
+done

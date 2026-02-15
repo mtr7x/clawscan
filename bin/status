@@ -1,0 +1,57 @@
+#!/usr/bin/env bash
+# status — Dashboard showing agent state, gate log, and main health
+# Usage: status
+set -euo pipefail
+
+REPO_ROOT="$(git rev-parse --show-toplevel)"
+LOGFILE="$REPO_ROOT/.gate-log"
+SESSION="myloop"
+
+echo "=== MYLOOP STATUS ==="
+echo ""
+
+# Main branch health
+echo "## Main Branch"
+echo "Branch: $(git symbolic-ref --short HEAD)"
+echo "Last 5 commits:"
+git log --oneline -5
+echo ""
+
+# Active worktrees
+echo "## Active Worktrees"
+git worktree list | grep -v "$(pwd)" || echo "  (none)"
+echo ""
+
+# Tmux session
+echo "## Agent Panes"
+if tmux has-session -t "$SESSION" 2>/dev/null; then
+  tmux list-panes -t "$SESSION" -F '  #{pane_id} #{pane_current_path} (#{pane_pid})' 2>/dev/null
+else
+  echo "  Session '$SESSION' not running"
+fi
+echo ""
+
+# Gate log (last 10 entries)
+echo "## Gate Log (last 10)"
+if [[ -f "$LOGFILE" ]]; then
+  PASS=$(grep -c "PASS" "$LOGFILE" 2>/dev/null || echo 0)
+  FAIL=$(grep -c "FAIL" "$LOGFILE" 2>/dev/null || echo 0)
+  echo "  Passed: $PASS | Failed: $FAIL"
+  echo "  ---"
+  tail -10 "$LOGFILE" | sed 's/^/  /'
+else
+  echo "  (no gate log yet)"
+fi
+echo ""
+
+# Done markers
+echo "## Agents Signaling Done"
+for WTDIR in "$REPO_ROOT/.worktrees"/*/; do
+  [[ ! -d "$WTDIR" ]] && continue
+  AGENT="$(basename "$WTDIR")"
+  if [[ -f "$WTDIR/.done" ]]; then
+    echo "  $AGENT: DONE (ready for gate)"
+  else
+    echo "  $AGENT: working..."
+  fi
+done
